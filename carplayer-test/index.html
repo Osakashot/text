@@ -106,8 +106,13 @@ var videoConfig = null, audioConfig = null;
 var durationSec = 0;
 var demuxDone = false;
 
+// mp4box 0.5.2 的 all 构建里，MP4Box 全局只导出 createFile，
+// DataStream 是顶层 var（浏览器里即 window.DataStream），故按此顺序兼容查找。
+var DataStreamCtor = (typeof MP4Box !== 'undefined' && MP4Box.DataStream) ||
+                     (typeof window !== 'undefined' && window.DataStream) ||
+                     (typeof DataStream !== 'undefined' ? DataStream : undefined);
 function boxBytes(box){
-  var stream = new MP4Box.DataStream(undefined, 0, MP4Box.DataStream.BIG_ENDIAN);
+  var stream = new DataStreamCtor(undefined, 0, DataStreamCtor.BIG_ENDIAN);
   box.write(stream);
   return new Uint8Array(stream.buffer, 8);
 }
@@ -190,6 +195,29 @@ async function checkFileSupport(){
   }
 }
 
+function b64ToArrayBuffer(b64){
+  var bin = atob(b64.replace(/\s+/g, ''));
+  var len = bin.length;
+  var bytes = new Uint8Array(len);
+  for(var i=0;i<len;i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+var SAMPLE_PART_COUNT = 6; // sample.b64.part0 … part5（单文件超推送体积上限，故分片）
+async function fetchBundledSample(){
+  log('开始加载内置样片: sample.b64（' + SAMPLE_PART_COUNT + ' 个分片）');
+  var text = '';
+  for(var i=0;i<SAMPLE_PART_COUNT;i++){
+    var resp = await fetch('sample.b64.part' + i);
+    if(!resp.ok) throw new Error('分片 ' + i + ' HTTP ' + resp.status);
+    text += await resp.text();
+  }
+  var buf = b64ToArrayBuffer(text);
+  buf.fileStart = 0;
+  mp4.appendBuffer(buf);
+  mp4.flush();
+  demuxDone = true;
+  log('内置样片加载完成', 'good');
+}
 async function fetchVideo(url){
   log('开始下载样片: ' + url);
   var resp = await fetch(url);
@@ -209,6 +237,8 @@ async function fetchVideo(url){
   log('样片下载完成', 'good');
 }
 (async function(){
+  try{ await fetchBundledSample(); return; }
+  catch(e){ log('内置样片加载失败: ' + e.message + '，改用在线样片源…', 'bad'); }
   for(var i=0;i<VIDEO_URLS.length;i++){
     try{ await fetchVideo(VIDEO_URLS[i]); return; }
     catch(e){ log('这个样片源不行: ' + e.message + (i < VIDEO_URLS.length-1 ? '，换下一个…' : ''), 'bad'); }
