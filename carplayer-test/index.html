@@ -39,8 +39,9 @@
 (function(){
 "use strict";
 var VIDEO_URLS = [
-  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4"
+  "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+  "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
 ];
 var diagEl = document.getElementById('diag');
 var verdictEl = document.getElementById('verdict');
@@ -61,13 +62,41 @@ window.addEventListener('error', function(e){ log('页面错误: ' + e.message, 
 log('浏览器标识: ' + navigator.userAgent);
 var hasVD = (typeof VideoDecoder !== 'undefined');
 var hasAD = (typeof AudioDecoder !== 'undefined');
-log('VideoDecoder（视频解码）: ' + (hasVD ? '有' : '没有'), hasVD ? 'good' : 'bad');
-log('AudioDecoder（音频解码）: ' + (hasAD ? '有' : '没有'), hasAD ? 'good' : 'bad');
+log('VideoDecoder（视频解码接口）: ' + (hasVD ? '有' : '没有'), hasVD ? 'good' : 'bad');
+log('AudioDecoder（音频解码接口）: ' + (hasAD ? '有' : '没有'), hasAD ? 'good' : 'bad');
 if(!hasVD){
   verdictEl.textContent = '结论：这个浏览器没有 VideoDecoder，放映机方案在这里用不了。把这一页拍下来发给我。';
-  verdictEl.className = 'ng'; verdictEl.id = 'verdict';
+  verdictEl.className = 'ng';
   return;
 }
+
+// ---- codec precheck: does NOT depend on the sample download ----
+var precheckDone = false, precheckOk = false;
+async function precheck(){
+  var vOk = false, aOk = false;
+  try{
+    var v = await VideoDecoder.isConfigSupported({codec:'avc1.640028', codedWidth:1280, codedHeight:720});
+    vOk = !!v.supported;
+    log('H.264 720p 解码（预检）: ' + (vOk ? '支持 ✓' : '不支持 ✗'), vOk ? 'good' : 'bad');
+  }catch(e){ log('H.264 预检出错: ' + e.message, 'bad'); }
+  if(hasAD){
+    try{
+      var a = await AudioDecoder.isConfigSupported({codec:'mp4a.40.2', sampleRate:48000, numberOfChannels:2});
+      aOk = !!a.supported;
+      log('AAC 解码（预检）: ' + (aOk ? '支持 ✓' : '不支持 ✗'), aOk ? 'good' : 'bad');
+    }catch(e){ log('AAC 预检出错: ' + e.message, 'bad'); }
+  }
+  precheckDone = true;
+  precheckOk = vOk;
+  if(vOk){
+    verdictEl.textContent = '结论：这个浏览器支持放映机方案 ✓ 正在准备样片，样片就绪后点「开始播放」，看画面流不流畅、声音对不对得上。';
+    verdictEl.className = 'ok';
+  } else {
+    verdictEl.textContent = '结论：这个浏览器不支持 H.264 的底层解码，放映机方案在这里用不了。把这一页拍下来发给我。';
+    verdictEl.className = 'ng';
+  }
+}
+precheck();
 
 // ---------- demux ----------
 var mp4 = MP4Box.createFile();
@@ -98,7 +127,7 @@ function audioSpecificConfig(sr, ch){
 mp4.onError = function(e){ log('MP4 解析错误: ' + e, 'bad'); };
 mp4.onReady = function(info){
   durationSec = info.duration / info.timescale;
-  log('样片信息: 时长 ' + durationSec.toFixed(1) + ' 秒');
+  log('样片信息: 时长 ' + durationSec.toFixed(1) + ' 秒', 'good');
   if(info.videoTracks && info.videoTracks.length){
     videoTrack = info.videoTracks[0];
     var trak = findTrak(videoTrack.id);
@@ -125,9 +154,11 @@ mp4.onReady = function(info){
     log('音频轨道: AAC ' + audioTrack.audio.sample_rate + 'Hz ' + audioTrack.audio.channel_count + ' 声道');
     mp4.setExtractionOptions(audioTrack.id, 'audio', {nbSamples: 200});
   }
-  checkSupport().then(function(){
-    playBtn.disabled = false;
-    statsEl.textContent = '样片已就绪，点「开始播放」';
+  checkFileSupport().then(function(){
+    if(videoConfig){
+      playBtn.disabled = false;
+      statsEl.textContent = '样片已就绪，点「开始播放」';
+    }
   });
   mp4.start();
 };
@@ -136,38 +167,30 @@ mp4.onSamples = function(id, user, samples){
   for(var i=0;i<samples.length;i++) arr.push(samples[i]);
 };
 
-async function checkSupport(){
+async function checkFileSupport(){
   try{
     var vs = await VideoDecoder.isConfigSupported(videoConfig);
-    log('视频解码支持: ' + (vs.supported ? '支持 ✓' : '不支持 ✗'), vs.supported ? 'good' : 'bad');
-    if(!vs.supported){
-      verdictEl.textContent = '结论：浏览器有解码接口，但不支持这段视频的编码（' + videoConfig.codec + '）。把这一页拍下来发给我，我换种编码再测。';
-      verdictEl.className = 'ng';
-      return;
-    }
-  }catch(e){ log('视频支持检测出错: ' + e.message, 'bad'); }
+    log('这段样片的视频编码: ' + (vs.supported ? '支持 ✓' : '不支持 ✗'), vs.supported ? 'good' : 'bad');
+    if(!vs.supported) videoConfig = null;
+  }catch(e){ log('样片视频检测出错: ' + e.message, 'bad'); videoConfig = null; }
   if(audioConfig && hasAD){
     try{
       var as1 = await AudioDecoder.isConfigSupported(audioConfig);
       if(as1.supported){
-        log('音频解码支持: 支持 ✓（无描述符）', 'good');
+        log('这段样片的音频编码: 支持 ✓', 'good');
       } else {
         var cfg2 = { codec: audioConfig.codec, sampleRate: audioConfig.sampleRate,
                      numberOfChannels: audioConfig.numberOfChannels,
                      description: audioSpecificConfig(audioConfig.sampleRate, audioConfig.numberOfChannels) };
         var as2 = await AudioDecoder.isConfigSupported(cfg2);
-        log('音频解码支持: ' + (as2.supported ? '支持 ✓（带描述符）' : '不支持 ✗'), as2.supported ? 'good' : 'bad');
+        log('这段样片的音频编码: ' + (as2.supported ? '支持 ✓' : '不支持 ✗'), as2.supported ? 'good' : 'bad');
         if(as2.supported) audioConfig = cfg2; else audioConfig = null;
       }
-    }catch(e){ log('音频支持检测出错: ' + e.message, 'bad'); audioConfig = null; }
+    }catch(e){ log('样片音频检测出错: ' + e.message, 'bad'); audioConfig = null; }
   }
-  verdictEl.textContent = '结论：这个浏览器支持放映机方案 ✓ 点下面的「开始播放」，看画面流不流畅、声音对不对得上。';
-  verdictEl.className = 'ok';
 }
 
-// fetch + feed mp4box (progressive)
-async function fetchVideo(urlIdx){
-  var url = VIDEO_URLS[urlIdx];
+async function fetchVideo(url){
   log('开始下载样片: ' + url);
   var resp = await fetch(url);
   if(!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -183,19 +206,24 @@ async function fetchVideo(urlIdx){
   }
   mp4.flush();
   demuxDone = true;
-  log('样片下载完成');
+  log('样片下载完成', 'good');
 }
-fetchVideo(0).catch(function(e){
-  log('第一个样片源失败: ' + e.message + '，换备用源…', 'bad');
-  fetchVideo(1).catch(function(e2){ log('样片下载失败: ' + e2.message, 'bad'); });
-});
+(async function(){
+  for(var i=0;i<VIDEO_URLS.length;i++){
+    try{ await fetchVideo(VIDEO_URLS[i]); return; }
+    catch(e){ log('这个样片源不行: ' + e.message + (i < VIDEO_URLS.length-1 ? '，换下一个…' : ''), 'bad'); }
+  }
+  log('所有样片源都下载失败（网络问题）。上面的预检结论仍然有效，把这一页拍下来发给我。', 'bad');
+  statsEl.textContent = '样片下载失败，看上方结论';
+})();
 
 // ---------- playback ----------
 var audioCtx = null, audioBufferAll = null, audioSource = null;
 var startCtxTime = 0, playing = false, startRequested = false;
 var frameQueue = [], currentFrame = null;
-var vDecoder = null, sampleIdx = 0, firstVideoTs = null, firstAudioTs = null;
+var vDecoder = null, sampleIdx = 0, firstVideoTs = null;
 var framesDrawn = 0, framesDropped = 0, fpsCount = 0, fpsShown = 0, lastFpsT = performance.now();
+var audioChunks = [];
 
 function mediaTimeUs(){
   if(audioCtx && startCtxTime > 0){
@@ -205,16 +233,12 @@ function mediaTimeUs(){
 }
 
 async function decodeAllAudio(){
-  // decode every AAC sample into one big AudioBuffer
   var dec = new AudioDecoder({
-    output: function(data){
-      audioChunks.push(data);
-    },
+    output: function(data){ audioChunks.push(data); },
     error: function(e){ log('音频解码错误: ' + e.message, 'bad'); }
   });
   dec.configure(audioConfig);
   var base = audioSamples[0].cts / audioSamples[0].timescale;
-  firstAudioTs = base;
   for(var i=0;i<audioSamples.length;i++){
     var s = audioSamples[i];
     dec.decode(new EncodedAudioChunk({
@@ -245,9 +269,8 @@ async function decodeAllAudio(){
     d.close();
   });
   audioChunks = [];
-  log('音频已全部解码: ' + (totalFrames / sr).toFixed(1) + ' 秒');
+  log('音频已全部解码: ' + (totalFrames / sr).toFixed(1) + ' 秒', 'good');
 }
-var audioChunks = [];
 
 function feedVideo(){
   if(!vDecoder || vDecoder.state === 'closed') return;
@@ -291,8 +314,8 @@ function renderLoop(){
   if(sec >= durationSec + 0.3 && demuxDone && sampleIdx >= videoSamples.length && frameQueue.length === 0){
     playing = false;
     statsEl.textContent = '播放完成 ✓ 共画 ' + framesDrawn + ' 帧，丢帧 ' + framesDropped + '。把结果告诉我就行。';
-    playBtn.textContent = '↻ 再播一次';
-    playBtn.disabled = false;
+    playBtn.textContent = '↻ 再播一次（刷新页面）';
+    playBtn.disabled = true;
     if(audioSource){ try{ audioSource.stop(); }catch(e){} }
     return;
   }
@@ -301,7 +324,6 @@ function renderLoop(){
 
 playBtn.addEventListener('click', async function(){
   if(playing){
-    // pause
     playing = false;
     if(audioCtx) await audioCtx.suspend();
     playBtn.textContent = '▶ 继续';
@@ -309,7 +331,6 @@ playBtn.addEventListener('click', async function(){
     return;
   }
   if(startRequested){
-    // resume
     playing = true;
     if(audioCtx) await audioCtx.resume();
     playBtn.textContent = '⏸ 暂停';
@@ -321,7 +342,6 @@ playBtn.addEventListener('click', async function(){
   statsEl.textContent = '正在准备解码…';
   try{
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    // wait until all samples are in (short clip)
     var waitStart = Date.now();
     while(!(demuxDone && videoSamples.length > 0) && Date.now() - waitStart < 30000){
       await new Promise(function(r){ setTimeout(r, 200); });
@@ -343,7 +363,6 @@ playBtn.addEventListener('click', async function(){
       feedVideo();
       if(sampleIdx >= videoSamples.length && demuxDone) clearInterval(feeder);
     }, 100);
-    // start audio clock
     startCtxTime = audioCtx.currentTime + 0.15;
     if(audioBufferAll){
       audioSource = audioCtx.createBufferSource();
